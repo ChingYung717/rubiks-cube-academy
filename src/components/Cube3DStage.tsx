@@ -287,6 +287,17 @@ export interface StageCameraSpherical {
   targetPhi: number;
 }
 
+export const DEFAULT_CAMERA_RADIUS = 7.4;
+
+export function computeShortestAngleTarget(current: number, target: number): number {
+  const twoPi = Math.PI * 2;
+  let delta = (((target - current) % twoPi) + twoPi) % twoPi;
+  if (delta > Math.PI) {
+    delta -= twoPi;
+  }
+  return current + delta;
+}
+
 export function createStagePointerHandlers(params: {
   domElement: StagePointerDomElement;
   camera: THREE.PerspectiveCamera;
@@ -295,6 +306,7 @@ export function createStagePointerHandlers(params: {
   isAnimating: () => boolean;
   onRequestRender: () => void;
   onUserMove: (moveToken: string) => void;
+  onOrbitChange?: () => void;
 }) {
   const {
     domElement,
@@ -304,6 +316,7 @@ export function createStagePointerHandlers(params: {
     isAnimating,
     onRequestRender,
     onUserMove,
+    onOrbitChange,
   } = params;
 
   const raycaster = new THREE.Raycaster();
@@ -325,6 +338,9 @@ export function createStagePointerHandlers(params: {
 
   const getNormalizedMouse = (clientX: number, clientY: number) => {
     const rect = domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return null;
+    }
     return new THREE.Vector2(
       ((clientX - rect.left) / rect.width) * 2 - 1,
       -((clientY - rect.top) / rect.height) * 2 + 1
@@ -368,35 +384,37 @@ export function createStagePointerHandlers(params: {
     }
 
     const mouse = getNormalizedMouse(e.clientX, e.clientY);
-    raycaster.setFromCamera(mouse, camera);
+    if (mouse) {
+      raycaster.setFromCamera(mouse, camera);
 
-    const allMeshes: THREE.Object3D[] = [];
-    rootGroup.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh && obj.userData?.faceDir) {
-        allMeshes.push(obj);
-      }
-    });
+      const allMeshes: THREE.Object3D[] = [];
+      rootGroup.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh && obj.userData?.faceDir) {
+          allMeshes.push(obj);
+        }
+      });
 
-    const hits = raycaster.intersectObjects(allMeshes, false);
-    if (hits.length > 0 && !isAnimating()) {
-      const hitObj = hits[0].object;
-      const faceDir = hitObj.userData.faceDir as FaceDir;
-      const parentGroup = hitObj.parent;
-      const cubiePos = parentGroup?.userData?.pos as [number, number, number] | undefined;
-      if (faceDir && cubiePos) {
-        pointerState = {
-          pointerId,
-          mode: 'sticker',
-          startX: e.clientX,
-          startY: e.clientY,
-          lastX: e.clientX,
-          lastY: e.clientY,
-          cubiePos,
-          faceDir,
-          hitPoint: hits[0].point.clone(),
-          moveTriggered: false,
-        };
-        return;
+      const hits = raycaster.intersectObjects(allMeshes, false);
+      if (hits.length > 0 && !isAnimating()) {
+        const hitObj = hits[0].object;
+        const faceDir = hitObj.userData.faceDir as FaceDir;
+        const parentGroup = hitObj.parent;
+        const cubiePos = parentGroup?.userData?.pos as [number, number, number] | undefined;
+        if (faceDir && cubiePos) {
+          pointerState = {
+            pointerId,
+            mode: 'sticker',
+            startX: e.clientX,
+            startY: e.clientY,
+            lastX: e.clientX,
+            lastY: e.clientY,
+            cubiePos,
+            faceDir,
+            hitPoint: hits[0].point.clone(),
+            moveTriggered: false,
+          };
+          return;
+        }
       }
     }
 
@@ -431,6 +449,7 @@ export function createStagePointerHandlers(params: {
         0.22,
         Math.min(Math.PI - 0.22, cameraSpherical.targetPhi - dy * 0.0075)
       );
+      onOrbitChange?.();
       onRequestRender();
       return;
     }
@@ -464,8 +483,10 @@ export function createStagePointerHandlers(params: {
 
       // Primary method: intersect current pointer ray with the exact 3D sticker plane
       const mouseNow = getNormalizedMouse(e.clientX, e.clientY);
-      raycaster.setFromCamera(mouseNow, camera);
-      if (Math.abs(raycaster.ray.direction.dot(normal)) > 0.18) {
+      if (mouseNow) {
+        raycaster.setFromCamera(mouseNow, camera);
+      }
+      if (mouseNow && Math.abs(raycaster.ray.direction.dot(normal)) > 0.18) {
         const stickerPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(
           normal,
           anchorPoint
@@ -576,6 +597,14 @@ export function createStagePointerHandlers(params: {
   };
 }
 
+export function computeStageCameraZoom(width: number, height: number): number {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return 1;
+  }
+  const aspect = width / height;
+  return Math.min(width < 640 ? 0.82 : 1, aspect / 1.15);
+}
+
 const CAMERA_PRESETS: { label: string; theta: number; phi: number }[] = [
   { label: '标准教学视角 (U-F-R)', theta: Math.PI / 4.2, phi: Math.PI / 3.1 },
   { label: '左前视角 (U-F-L)', theta: -Math.PI / 4.2, phi: Math.PI / 3.1 },
@@ -597,7 +626,7 @@ export const Cube3DStage: React.FC<Cube3DStageProps> = React.memo(({
   onWebGLUnavailable,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
-  const [activePresetIdx, setActivePresetIdx] = useState(0);
+  const [activePresetIdx, setActivePresetIdx] = useState<number | null>(0);
   const [stageStatus, setStageStatus] = useState<WebGLStageStatus>('healthy');
   const stageStatusRef = useRef<WebGLStageStatus>('healthy');
   stageStatusRef.current = stageStatus;
@@ -664,7 +693,7 @@ export const Cube3DStage: React.FC<Cube3DStageProps> = React.memo(({
   } | null>(null);
 
   const cameraSphericalRef = useRef({
-    radius: 7.4,
+    radius: DEFAULT_CAMERA_RADIUS,
     theta: CAMERA_PRESETS[0].theta,
     phi: CAMERA_PRESETS[0].phi,
     targetTheta: CAMERA_PRESETS[0].theta,
@@ -945,6 +974,8 @@ export const Cube3DStage: React.FC<Cube3DStageProps> = React.memo(({
     const scene = new THREE.Scene();
 
     const camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 100);
+    camera.zoom = computeStageCameraZoom(width, height);
+    camera.updateProjectionMatrix();
     const initSph = cameraSphericalRef.current;
     camera.position.set(
       initSph.radius * Math.sin(initSph.phi) * Math.sin(initSph.theta),
@@ -1177,6 +1208,9 @@ export const Cube3DStage: React.FC<Cube3DStageProps> = React.memo(({
       onRequestRender: () => {
         requestRenderWake();
       },
+      onOrbitChange: () => {
+        setActivePresetIdx((prev) => (prev === null ? prev : null));
+      },
       onUserMove: (moveToken) => {
         onUserMoveRef.current(moveToken);
       },
@@ -1245,7 +1279,6 @@ export const Cube3DStage: React.FC<Cube3DStageProps> = React.memo(({
         generation: canvasGeneration,
       });
       syncSceneForCurrentState();
-      rebuild3DArrow(activeAnimRef.current?.moveToken ?? hintMoveTokenRef.current);
       frameScheduler.wake();
     }
 
@@ -1261,11 +1294,17 @@ export const Cube3DStage: React.FC<Cube3DStageProps> = React.memo(({
       }
       const w = container.clientWidth;
       const h = container.clientHeight;
-      if (w === 0 || h === 0 || (w === lastW && h === lastH)) return;
+      if (w === 0 || h === 0) return;
+      if (w === lastW && h === lastH) {
+        if (needsRenderRef.current) {
+          requestRenderWake();
+        }
+        return;
+      }
       lastW = w;
       lastH = h;
       camera.aspect = w / h;
-      camera.zoom = Math.min(w < 640 ? 0.82 : 1, camera.aspect / 1.15);
+      camera.zoom = computeStageCameraZoom(w, h);
       camera.updateProjectionMatrix();
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
       renderer.setSize(w, h);
@@ -1400,15 +1439,20 @@ export const Cube3DStage: React.FC<Cube3DStageProps> = React.memo(({
 
   // Rebuild 3D directional arrow when hintMoveToken, show3DArrows, or sceneKey changes
   useEffect(() => {
+    if (isFallback2D || stageStatusRef.current === 'context-lost') return;
     const tokenForArrow = activeAnimation?.moveToken ?? hintMoveToken;
     rebuild3DArrow(tokenForArrow);
-  }, [hintMoveToken, activeAnimation, show3DArrows, sceneKey]);
+  }, [hintMoveToken, activeAnimation, show3DArrows, sceneKey, isFallback2D]);
 
   const applyCameraPreset = (idx: number) => {
     const preset = CAMERA_PRESETS[idx];
     if (!preset) return;
     setActivePresetIdx(idx);
-    cameraSphericalRef.current.targetTheta = preset.theta;
+    cameraSphericalRef.current.radius = DEFAULT_CAMERA_RADIUS;
+    cameraSphericalRef.current.targetTheta = computeShortestAngleTarget(
+      cameraSphericalRef.current.theta,
+      preset.theta
+    );
     cameraSphericalRef.current.targetPhi = preset.phi;
     requestRenderWake();
   };
@@ -1459,72 +1503,81 @@ export const Cube3DStage: React.FC<Cube3DStageProps> = React.memo(({
       className="relative w-full h-full flex flex-col select-none overflow-hidden bg-radial from-[#131d31] via-[#0b111e] to-[#070a12]"
       data-webgl-status={stageStatus}
     >
-      {/* Top Overlay: Mode Status, Camera View Presets & Active Move HUD */}
-      <div className="absolute top-3 left-3 right-3 z-10 flex flex-col gap-2 pointer-events-none">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 pointer-events-auto">
-            {modeBadgeText && (
-              <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/85 border border-cyan-500/30 backdrop-blur-md shadow-lg">
-                <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
-                <span className="text-xs font-semibold text-cyan-200 tracking-wide">
-                  {modeBadgeText}
-                </span>
+      {/* Overlay: Mode Status, Camera View Presets (top) & Active Move HUD (bottom on mobile, below top bar on md+) */}
+      {stageStatus !== 'context-lost' && (
+        <div className="absolute inset-2 md:inset-3 z-10 flex flex-col gap-1.5 md:gap-2 pointer-events-none">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 md:gap-2">
+            <div className="flex items-center gap-2 min-w-0 max-w-full pointer-events-auto">
+              {modeBadgeText && (
+                <div className="flex items-center gap-1.5 md:gap-2 min-w-0 max-w-full px-2.5 py-1 md:px-3 md:py-1.5 rounded-full bg-slate-900/85 border border-cyan-500/30 backdrop-blur-md shadow-lg">
+                  <span className="w-2 h-2 shrink-0 rounded-full bg-cyan-400 animate-pulse" />
+                  <span className="text-[11px] md:text-xs font-semibold text-cyan-200 tracking-wide truncate">
+                    {modeBadgeText}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* Camera Angle Presets */}
+            <div className="flex items-center gap-0.5 max-w-full overflow-x-auto bg-slate-900/85 border border-slate-700/70 rounded-lg p-0.5 md:p-1 backdrop-blur-md pointer-events-auto">
+              <Compass className="w-3.5 h-3.5 shrink-0 text-slate-400 ml-1 md:ml-1.5 mr-0.5" />
+              {CAMERA_PRESETS.map((preset, idx) => (
+                <button
+                  key={preset.label}
+                  onClick={() => applyCameraPreset(idx)}
+                  className={`px-1 sm:px-2 py-0.5 md:py-1 rounded text-[11px] whitespace-nowrap font-medium transition-colors cursor-pointer ${
+                    activePresetIdx === idx
+                      ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/40'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/70'
+                  }`}
+                  title={preset.label}
+                >
+                  {preset.label.split(' ')[0]}
+                </button>
+              ))}
+              <button
+                onClick={() => applyCameraPreset(0)}
+                className="p-1 text-slate-400 hover:text-cyan-300 transition-colors cursor-pointer"
+                title="重置标准视角"
+                aria-label="重置标准视角"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Floating 3D Move Action HUD Banner */}
+          <div className="mt-auto md:mt-0 flex items-center justify-between gap-2">
+            {hintDef ? (
+              <div
+                data-testid="stage-move-hud"
+                className="flex items-center gap-2 md:gap-3 max-w-full px-2.5 py-1.5 md:px-3.5 md:py-2 rounded-xl bg-slate-900/88 border border-cyan-400/45 shadow-[0_0_25px_rgba(34,211,238,0.18)] backdrop-blur-md"
+              >
+                <div className="flex items-center justify-center shrink-0 min-w-[32px] h-7 md:min-w-[40px] md:h-9 px-1.5 md:px-2 rounded-lg bg-gradient-to-br from-cyan-500/30 to-blue-600/30 border border-cyan-400/50 font-mono text-sm md:text-base font-bold text-cyan-200">
+                  {hintDef.token}
+                </div>
+                <div className="text-left min-w-0">
+                  <div className="text-[11px] md:text-xs font-semibold text-slate-100 truncate">
+                    {hintDef.nameZh}
+                  </div>
+                  <div className="text-[10px] md:text-[11px] text-cyan-300/90 truncate">
+                    {hintDef.fingerTrickZh}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div />
+            )}
+
+            {focusMode && (
+              <div className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-400/30 text-amber-300 text-xs backdrop-blur-md shrink-0">
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>聚焦模式：仅高亮本课关键块</span>
               </div>
             )}
           </div>
-
-          {/* Camera Angle Presets */}
-          <div className="flex items-center gap-0.5 max-w-full overflow-x-auto bg-slate-900/85 border border-slate-700/70 rounded-lg p-1 backdrop-blur-md pointer-events-auto">
-            <Compass className="w-3.5 h-3.5 text-slate-400 ml-1.5 mr-0.5" />
-            {CAMERA_PRESETS.map((preset, idx) => (
-              <button
-                key={preset.label}
-                onClick={() => applyCameraPreset(idx)}
-                className={`px-1 sm:px-2 py-1 rounded text-[11px] whitespace-nowrap font-medium transition-colors cursor-pointer ${
-                  activePresetIdx === idx
-                    ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/40'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/70'
-                }`}
-                title={preset.label}
-              >
-                {preset.label.split(' ')[0]}
-              </button>
-            ))}
-            <button
-              onClick={() => applyCameraPreset(0)}
-              className="p-1 text-slate-400 hover:text-cyan-300 transition-colors cursor-pointer"
-              title="重置标准视角"
-              aria-label="重置标准视角"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
-          </div>
         </div>
-
-        {/* Floating 3D Move Action HUD Banner */}
-        <div className="flex items-center justify-between gap-2">
-          {hintDef ? (
-            <div className="flex items-center gap-3 px-3.5 py-2 rounded-xl bg-slate-900/90 border border-cyan-400/45 shadow-[0_0_25px_rgba(34,211,238,0.18)] backdrop-blur-md">
-              <div className="flex items-center justify-center min-w-[40px] h-9 px-2 rounded-lg bg-gradient-to-br from-cyan-500/30 to-blue-600/30 border border-cyan-400/50 font-mono text-base font-bold text-cyan-200">
-                {hintDef.token}
-              </div>
-              <div className="text-left">
-                <div className="text-xs font-semibold text-slate-100">{hintDef.nameZh}</div>
-                <div className="text-[11px] text-cyan-300/90">{hintDef.fingerTrickZh}</div>
-              </div>
-            </div>
-          ) : (
-            <div />
-          )}
-
-          {focusMode && (
-            <div className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-400/30 text-amber-300 text-xs backdrop-blur-md">
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>聚焦模式：仅高亮本课关键块</span>
-            </div>
-          )}
-        </div>
-      </div>
+      )}
 
       {/* Three.js Canvas Mount (kept in DOM during context-lost so webglcontextrestored can fire) */}
       <div

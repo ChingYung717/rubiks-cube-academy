@@ -78,6 +78,15 @@ interface RightWorkbenchPanelProps {
   isAutoSolving?: boolean;
 }
 
+export function computeStepItemOffsetTop(
+  item: { offsetTop: number; offsetParent: Element | null },
+  container: HTMLElement
+): number {
+  return item.offsetParent === container
+    ? item.offsetTop
+    : item.offsetTop - container.offsetTop;
+}
+
 interface SandboxTimerBoxProps {
   timerRunning: boolean;
   timerStartedAt: number;
@@ -203,6 +212,10 @@ const RightWorkbenchPanelComponent: React.FC<RightWorkbenchPanelProps> = ({
 }) => {
   const [confirmingClear, setConfirmingClear] = useState(false);
 
+  useEffect(() => {
+    setConfirmingClear(false);
+  }, [workspaceMode, solveRecords.length]);
+
   const currentLessonIndex = LESSONS.findIndex((l) => l.id === lesson.id);
   const prevLesson = currentLessonIndex > 0 ? LESSONS[currentLessonIndex - 1] : null;
   const nextLesson =
@@ -252,7 +265,7 @@ const RightWorkbenchPanelComponent: React.FC<RightWorkbenchPanelProps> = ({
     }
     const item = activeStepItemRef.current;
     if (item) {
-      const itemTop = item.offsetTop - container.offsetTop;
+      const itemTop = computeStepItemOffsetTop(item, container);
       const itemBottom = itemTop + item.offsetHeight;
       if (itemTop < container.scrollTop) {
         container.scrollTo({ top: Math.max(0, itemTop - 6), behavior: scrollBehavior });

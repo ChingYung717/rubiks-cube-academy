@@ -127,7 +127,7 @@ export const NotationGuideModal: React.FC<NotationGuideModalProps> = ({
                 • 单层转动 <code className="text-cyan-300">R L U D F B M</code>：顺时针转 90°；按住 <code className="text-cyan-300">Shift</code> 逆时针转 90°（加 <code className="text-cyan-300">'</code>）。
               </p>
               <p className="text-xs text-slate-300 leading-relaxed">
-                • 整体翻转 <code className="text-cyan-300">X Y Z</code>：执行 <code className="text-cyan-300">x y z</code>（配 <code className="text-cyan-300">Shift</code> 逆向；课程跟练模式下禁用以固定方位基准）。<code className="text-cyan-300">E / S</code> 与宽转不设快捷键。
+                • 整体翻转 <code className="text-cyan-300">X Y Z</code>：执行 <code className="text-cyan-300">x y z</code>（配 <code className="text-cyan-300">Shift</code> 逆向；课程模式下禁用以固定方位基准）。<code className="text-cyan-300">E / S</code> 与宽转不设快捷键。
               </p>
               <p className="text-xs text-slate-300 leading-relaxed">
                 • <code className="text-cyan-300">Space (空格键)</code>：演示模式播放/暂停；自由练习生成计时打乱后启动或取消本轮计时。

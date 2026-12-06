@@ -29,7 +29,10 @@ import { ActiveAnimation, Cube3DStage } from './components/Cube3DStage';
 import { Cube2DNet } from './components/Cube2DNet';
 import { FormulaTimelinePlayer } from './components/FormulaTimelinePlayer';
 import { LiveCommentaryBar } from './components/LiveCommentaryBar';
-import { CurriculumSidebar } from './components/CurriculumSidebar';
+import {
+  CurriculumSidebar,
+  countCompletedCurriculumLessons,
+} from './components/CurriculumSidebar';
 import { RightWorkbenchPanel } from './components/RightWorkbenchPanel';
 import { TopNavbar } from './components/TopNavbar';
 import { NotationGuideModal } from './components/NotationGuideModal';
@@ -152,6 +155,34 @@ export function isInteractiveOrEditableTarget(target: EventTarget | null): boole
   return false;
 }
 
+export const MAX_PENDING_USER_MOVES = 32;
+
+export function enqueuePendingMove(
+  queue: string[],
+  moveToken: string,
+  maxLength = MAX_PENDING_USER_MOVES
+): { queue: string[]; dropped: boolean } {
+  if (queue.length >= maxLength) {
+    return { queue, dropped: true };
+  }
+  return { queue: [...queue, moveToken], dropped: false };
+}
+
+export function computeSolveFinishTimeMs(
+  startedAt: number,
+  lastMoveDispatchedAt: number,
+  animationDurationMs: number,
+  callbackAt: number
+): number {
+  const expectedAnimMs =
+    Number.isFinite(animationDurationMs) && animationDurationMs > 0
+      ? Math.max(40, animationDurationMs)
+      : 0;
+  const expectedFinishAt = lastMoveDispatchedAt + expectedAnimMs;
+  const effectiveFinishAt = Math.min(callbackAt, expectedFinishAt);
+  return Math.max(1, Math.round(effectiveFinishAt - startedAt));
+}
+
 export const App: React.FC = () => {
   // Persisted settings & records
   const initialSettings = useMemo(() => loadSettings(), []);
@@ -234,6 +265,8 @@ export const App: React.FC = () => {
   const [isFullPractice, setIsFullPractice] = useState(false);
   const [sandboxMoveHistory, setSandboxMoveHistory] = useState<string[]>([]);
   const [timerRunning, setTimerRunning] = useState(false);
+  const timerRunningRef = useRef(false);
+  timerRunningRef.current = timerRunning;
   const [timerStartedAt, setTimerStartedAt] = useState(0);
   const [timerElapsedMs, setTimerElapsedMs] = useState(0);
   const [timerArmedAfterScramble, setTimerArmedAfterScramble] = useState(false);
@@ -245,7 +278,40 @@ export const App: React.FC = () => {
   const [activeAnimation, setActiveAnimation] = useState<ActiveAnimation | null>(null);
   const isAnimatingRef = useRef(false);
   const [pendingUserMoves, setPendingUserMoves] = useState<string[]>([]);
+  const pendingUserMovesRef = useRef<string[]>([]);
+  const [moveQueueNotice, setMoveQueueNotice] = useState<string | null>(null);
+  const moveQueueNoticeTimerRef = useRef<number | null>(null);
   const animIdCounterRef = useRef(1);
+
+  useEffect(() => {
+    return () => {
+      walkthroughSessionRef.current++;
+      animIdCounterRef.current++;
+      narrationEngine.stop();
+      if (moveQueueNoticeTimerRef.current !== null) {
+        window.clearTimeout(moveQueueNoticeTimerRef.current);
+        moveQueueNoticeTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const clearPendingUserMoves = useCallback((): number => {
+    const droppedCount = pendingUserMovesRef.current.length;
+    pendingUserMovesRef.current = [];
+    setPendingUserMoves([]);
+    return droppedCount;
+  }, []);
+
+  const showMoveQueueNotice = useCallback((message: string) => {
+    setMoveQueueNotice(message);
+    if (moveQueueNoticeTimerRef.current !== null) {
+      window.clearTimeout(moveQueueNoticeTimerRef.current);
+    }
+    moveQueueNoticeTimerRef.current = window.setTimeout(() => {
+      moveQueueNoticeTimerRef.current = null;
+      setMoveQueueNotice(null);
+    }, 2400);
+  }, []);
 
   // Subscribe to narrationEngine speaking state
   useEffect(() => {
@@ -262,11 +328,12 @@ export const App: React.FC = () => {
 
   const cancelAllAnimationsAndQueues = useCallback(() => {
     walkthroughSessionRef.current++;
+    animIdCounterRef.current++;
     setIsNarratedWalkthrough(false);
     isAnimatingRef.current = false;
     setActiveAnimation(null);
-    setPendingUserMoves([]);
-  }, []);
+    clearPendingUserMoves();
+  }, [clearPendingUserMoves]);
 
   // Sync settings to localStorage, soundEngine & narrationEngine
   const isInitialSettingsSyncRef = useRef(true);
@@ -371,7 +438,11 @@ export const App: React.FC = () => {
       narrationEngine.stop();
       setAutoSolveQueue([]);
       if (mode !== 'sandbox') {
+        if (timerRunningRef.current) {
+          setTimerElapsedMs(0);
+        }
         setTimerRunning(false);
+        setTimerStartedAt(0);
         setTimerArmedAfterScramble(false);
       }
       setWorkspaceMode(mode);
@@ -394,7 +465,11 @@ export const App: React.FC = () => {
       setIsPlayingDemo(false);
       cancelAllAnimationsAndQueues();
       setAutoSolveQueue([]);
+      if (timerRunningRef.current) {
+        setTimerElapsedMs(0);
+      }
       setTimerRunning(false);
+      setTimerStartedAt(0);
       setTimerArmedAfterScramble(false);
       setWorkspaceMode('course');
       setSelectedLesson(lesson);
@@ -483,6 +558,7 @@ export const App: React.FC = () => {
           onDone();
         },
       });
+      return durationMs;
     },
     [playbackSpeed]
   );
@@ -743,6 +819,10 @@ export const App: React.FC = () => {
           setPracticeCube(nextCube);
 
           if (goalReached) {
+            const dropped = clearPendingUserMoves();
+            if (dropped > 0) {
+              showMoveQueueNotice(`本课已通关，已自动忽略多余的 ${dropped} 步排队操作`);
+            }
             setPracticeJustSucceeded(true);
             markLessonCompleted(activeLesson.id);
             triggerVictoryCelebration();
@@ -784,6 +864,8 @@ export const App: React.FC = () => {
       lessonMoves,
       activeLesson,
       runAnimatedMove,
+      clearPendingUserMoves,
+      showMoveQueueNotice,
       markLessonCompleted,
       triggerVictoryCelebration,
     ]
@@ -792,7 +874,7 @@ export const App: React.FC = () => {
   // Execute a move in Interactive Practice mode
   const executePracticeMove = useCallback(
     (moveToken: string, customDurationMs?: number) => {
-      if (isAnimatingRef.current) return;
+      if (isAnimatingRef.current || practiceJustSucceeded) return;
       applyPracticeMoveFromState(
         practiceCube,
         {
@@ -805,6 +887,7 @@ export const App: React.FC = () => {
       );
     },
     [
+      practiceJustSucceeded,
       practiceCube,
       practiceStep,
       practiceHalfTurnToken,
@@ -815,11 +898,11 @@ export const App: React.FC = () => {
 
   const handleUndoPracticeError = useCallback(() => {
     if (isAnimatingRef.current || practiceErrors.length === 0) return;
-    setPendingUserMoves([]);
+    clearPendingUserMoves();
     const lastError = practiceErrors[practiceErrors.length - 1];
     const undoToken = invertMove(lastError);
     executePracticeMove(undoToken);
-  }, [practiceErrors, executePracticeMove]);
+  }, [practiceErrors, clearPendingUserMoves, executePracticeMove]);
 
   useEffect(() => {
     if (scrambleTokens.length > 0) stageRef.current?.focus({ preventScroll: true });
@@ -878,7 +961,8 @@ export const App: React.FC = () => {
       const nextHistory = combineMoveWithStack(sandboxMoveHistory, moveToken);
       setSandboxMoveHistory(nextHistory);
 
-      runAnimatedMove(
+      let scheduledDurationMs = 0;
+      scheduledDurationMs = runAnimatedMove(
         fromCube,
         moveToken,
         () => {
@@ -887,7 +971,16 @@ export const App: React.FC = () => {
           if (isCubeSolved(nextCube)) {
             setSandboxMoveHistory([]);
             if (isTimedMove) {
-              const finalTimeMs = Math.max(1, Math.round(movedAt - timerStartRef.current));
+              const dropped = clearPendingUserMoves();
+              if (dropped > 0) {
+                showMoveQueueNotice(`已自动停表，已忽略多余的 ${dropped} 步排队操作`);
+              }
+              const finalTimeMs = computeSolveFinishTimeMs(
+                timerStartRef.current,
+                movedAt,
+                scheduledDurationMs,
+                performance.now()
+              );
               setTimerRunning(false);
               setTimerStartedAt(0);
               setTimerElapsedMs(finalTimeMs);
@@ -906,13 +999,18 @@ export const App: React.FC = () => {
                 const updated = [newRecord, ...prev];
                 const result = saveSolveRecordsWithStatus(updated);
                 setSolveStats(result.stats);
-                setStorageSaveError(result.error);
+                setStorageSaveError(getLastStorageSaveError());
                 return result.records;
               });
               triggerVictoryCelebration();
               narrationEngine.speak(
                 `太棒了！六面还原成功，用时 ${(finalTimeMs / 1000).toFixed(2)} 秒！`
               );
+            } else if (isFullPractice) {
+              const dropped = clearPendingUserMoves();
+              if (dropped > 0) {
+                showMoveQueueNotice(`七步实战已完成，已自动忽略多余的 ${dropped} 步排队操作`);
+              }
             }
           }
         },
@@ -922,11 +1020,14 @@ export const App: React.FC = () => {
     [
       autoSolveQueue.length,
       sandboxCube,
+      isFullPractice,
       timerArmedAfterScramble,
       timerRunning,
       sandboxMoveHistory,
       scrambleTokens,
       runAnimatedMove,
+      clearPendingUserMoves,
+      showMoveQueueNotice,
       triggerVictoryCelebration,
     ]
   );
@@ -984,10 +1085,15 @@ export const App: React.FC = () => {
 
   // Drain FIFO pendingUserMoves queue as soon as activeAnimation finishes
   useEffect(() => {
-    if (activeAnimation || isAnimatingRef.current || pendingUserMoves.length === 0) {
+    if (
+      activeAnimation ||
+      isAnimatingRef.current ||
+      pendingUserMovesRef.current.length === 0
+    ) {
       return;
     }
-    const [nextMove, ...rest] = pendingUserMoves;
+    const [nextMove, ...rest] = pendingUserMovesRef.current;
+    pendingUserMovesRef.current = rest;
     setPendingUserMoves(rest);
     executeImmediateUserMove(nextMove, true);
   }, [activeAnimation, pendingUserMoves, executeImmediateUserMove]);
@@ -998,6 +1104,9 @@ export const App: React.FC = () => {
       if (workspaceMode === 'sandbox' && autoSolveQueue.length > 0) {
         return;
       }
+      if (workspaceMode === 'course' && lessonTab === 'practice' && practiceJustSucceeded) {
+        return;
+      }
       if (isNarratedWalkthrough || isPlayingDemo) {
         stopNarratedWalkthrough();
         setIsPlayingDemo(false);
@@ -1006,18 +1115,32 @@ export const App: React.FC = () => {
         }
       }
       if (isAnimatingRef.current || activeAnimation) {
-        setPendingUserMoves((prev) => (prev.length < 16 ? [...prev, moveToken] : prev));
+        const { queue: nextQueue, dropped } = enqueuePendingMove(
+          pendingUserMovesRef.current,
+          moveToken
+        );
+        if (dropped) {
+          showMoveQueueNotice(
+            `操作缓冲队列已满（最多排队 ${MAX_PENDING_USER_MOVES} 步），请稍候再继续转动`
+          );
+        } else {
+          pendingUserMovesRef.current = nextQueue;
+          setPendingUserMoves(nextQueue);
+        }
         return;
       }
       executeImmediateUserMove(moveToken, false);
     },
     [
       workspaceMode,
+      lessonTab,
+      practiceJustSucceeded,
       autoSolveQueue.length,
       isNarratedWalkthrough,
       isPlayingDemo,
       stopNarratedWalkthrough,
       activeAnimation,
+      showMoveQueueNotice,
       executeImmediateUserMove,
     ]
   );
@@ -1100,7 +1223,7 @@ export const App: React.FC = () => {
     ) {
       return;
     }
-    setPendingUserMoves([]);
+    clearPendingUserMoves();
     setTimerRunning(false);
     setTimerStartedAt(0);
     setTimerArmedAfterScramble(false);
@@ -1112,7 +1235,7 @@ export const App: React.FC = () => {
     setSandboxMoveHistory(simplified);
     setAutoSolveQueue(solveSeq);
     narrationEngine.speak(`开始一键逆序复原演示，共 ${solveSeq.length} 步。`);
-  }, [autoSolveQueue.length, isFullPractice, sandboxMoveHistory]);
+  }, [autoSolveQueue.length, isFullPractice, sandboxMoveHistory, clearPendingUserMoves]);
 
   // Toggle Narration setting & provide immediate feedback when enabled
   const handleToggleNarration = useCallback(() => {
@@ -1142,8 +1265,30 @@ export const App: React.FC = () => {
   }, [activeCommentary.speechText]);
 
   const handleChangeYellowCrossCase = useCallback(
-    (example: YellowCrossCase) => handleSelectLesson(selectedLesson, example),
-    [handleSelectLesson, selectedLesson]
+    (example: YellowCrossCase) => {
+      if (selectedLesson.id !== 'lbl-step4-yellow-cross') {
+        handleSelectLesson(selectedLesson, example);
+        return;
+      }
+      setIsPlayingDemo(false);
+      cancelAllAnimationsAndQueues();
+      setYellowCrossCase(example);
+      setDemoStep(0);
+      const activeExample = getYellowCrossExample(selectedLesson, example);
+      setPracticeCube(getLessonInitialCube(activeExample));
+      setPracticeStep(0);
+      setPracticeHalfTurnToken(null);
+      setPracticeErrors([]);
+      setPracticeJustSucceeded(false);
+      setMobilePane('stage');
+      if (lessonTab === 'practice') {
+        const firstStepGuide = activeExample.stepCommentaries[0] ?? '';
+        narrationEngine.speak(`${activeExample.introCommentary} ${firstStepGuide}`);
+      } else {
+        narrationEngine.speak(`${activeExample.title}。${activeExample.introCommentary}`);
+      }
+    },
+    [selectedLesson, lessonTab, handleSelectLesson, cancelAllAnimationsAndQueues]
   );
 
   const handleMarkCurrentLessonComplete = useCallback(() => {
@@ -1169,7 +1314,7 @@ export const App: React.FC = () => {
     const result = saveSolveRecordsWithStatus([]);
     setSolveRecords(result.records);
     setSolveStats(result.stats);
-    setStorageSaveError(result.error);
+    setStorageSaveError(getLastStorageSaveError());
   }, []);
 
   // Global Keyboard Shortcuts (R, L, U, D, F, B, M, Space)
@@ -1200,7 +1345,7 @@ export const App: React.FC = () => {
         e.preventDefault();
         if (e.repeat) return;
         const isWholeCubeRot = keyUpper === 'X' || keyUpper === 'Y' || keyUpper === 'Z';
-        if (isWholeCubeRot && workspaceMode === 'course' && lessonTab === 'practice') {
+        if (isWholeCubeRot && workspaceMode === 'course') {
           return;
         }
         const base = isWholeCubeRot ? keyUpper.toLowerCase() : keyUpper;
@@ -1278,7 +1423,7 @@ export const App: React.FC = () => {
       const next = prev.map((r) => (r.id === id ? { ...r, penalty } : r));
       const result = saveSolveRecordsWithStatus(next);
       setSolveStats(result.stats);
-      setStorageSaveError(result.error);
+      setStorageSaveError(getLastStorageSaveError());
       return result.records;
     });
   }, []);
@@ -1325,7 +1470,7 @@ export const App: React.FC = () => {
               : 'text-slate-400 hover:text-slate-200'
           }`}
         >
-          课程目录 ({completedLessons.length}/{LESSONS.length})
+          课程目录 ({countCompletedCurriculumLessons(completedLessons)}/{LESSONS.length})
         </button>
         <button
           onClick={() => setMobilePane('stage')}
@@ -1417,6 +1562,10 @@ export const App: React.FC = () => {
             isPlaying={isPlayingDemo}
             playbackSpeed={playbackSpeed}
             isAnimating={Boolean(activeAnimation)}
+            quickMoveDisabled={
+              (workspaceMode === 'sandbox' && autoSolveQueue.length > 0) ||
+              (workspaceMode === 'course' && lessonTab === 'practice' && practiceJustSucceeded)
+            }
             practiceHalfTurnPending={practiceHalfTurnPending}
             practiceHalfTurnToken={practiceHalfTurnToken}
             practiceErrors={practiceErrors}
@@ -1483,6 +1632,18 @@ export const App: React.FC = () => {
           />
         </div>
       </div>
+
+      {/* Move Buffer Notice */}
+      {moveQueueNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="move-queue-full-notice"
+          className="pointer-events-none fixed bottom-20 left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 rounded-full bg-amber-950/95 border border-amber-400/60 text-amber-200 text-xs font-medium shadow-lg backdrop-blur"
+        >
+          {moveQueueNotice}
+        </div>
+      )}
 
       {/* WCA Notation & Control Guide Modal */}
       <NotationGuideModal

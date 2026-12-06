@@ -27,9 +27,12 @@ import {
   MAX_SOLVE_RECORDS,
   PLAYBACK_SPEEDS,
   SolveRecord,
+  clearLastStorageSaveError,
   computeAo5,
   formatTimeMs,
+  getAllStorageSaveErrors,
   getLastStorageSaveError,
+  getStorageSaveError,
   isValidPlaybackSpeed,
   isValidSolveRecord,
   loadCompletedLessons,
@@ -42,12 +45,21 @@ import {
   saveSolveRecordsWithStatus,
 } from '../../utils/storage';
 import {
+  computeShortestAngleTarget,
+  computeStageCameraZoom,
   createOnDemandFrameScheduler,
   createStagePointerHandlers,
   createWebGLRecoveryController,
 } from '../../components/Cube3DStage';
+import { countCompletedCurriculumLessons } from '../../components/CurriculumSidebar';
+import { computeStepItemOffsetTop } from '../../components/RightWorkbenchPanel';
 import { NOTATION_ITEMS } from '../../components/NotationGuideModal';
-import { isInteractiveOrEditableTarget } from '../../App';
+import {
+  MAX_PENDING_USER_MOVES,
+  computeSolveFinishTimeMs,
+  enqueuePendingMove,
+  isInteractiveOrEditableTarget,
+} from '../../App';
 import {
   formatCubeCommentaryForSpeech,
   narrationEngine,
@@ -667,6 +679,7 @@ describe('Rubik Cube 3x3 Engine & Curriculum Suite', () => {
       store['cubelab_completed_lessons_v1'] = JSON.stringify(['basics-structure', 123, '', null]);
       expect(loadCompletedLessons()).toEqual(['basics-structure']);
     } finally {
+      clearLastStorageSaveError();
       Object.defineProperty(globalThis, 'localStorage', {
         value: origStorage,
         configurable: true,
@@ -824,6 +837,7 @@ describe('Rubik Cube 3x3 Engine & Curriculum Suite', () => {
         bestTimeMs: null,
       });
     } finally {
+      clearLastStorageSaveError();
       Object.defineProperty(globalThis, 'localStorage', {
         value: origStorage,
         configurable: true,
@@ -1362,6 +1376,7 @@ describe('Rubik Cube 3x3 Engine & Curriculum Suite', () => {
       });
 
       // Also verify saveSettings and saveCompletedLessons error tracking & recovery
+      clearLastStorageSaveError();
       const origSetItem = globalThis.localStorage.setItem;
       Object.defineProperty(globalThis, 'localStorage', {
         value: {
@@ -1403,8 +1418,12 @@ describe('Rubik Cube 3x3 Engine & Curriculum Suite', () => {
           playbackSpeed: 1,
         })
       ).toBe(true);
+      // completedLessons failed earlier and has not yet been retried, so its warning persists
+      expect(getLastStorageSaveError()).toContain('未保存：课程进度写入失败');
+      expect(saveCompletedLessons(['basics-structure'])).toBe(true);
       expect(getLastStorageSaveError()).toBeNull();
     } finally {
+      clearLastStorageSaveError();
       Object.defineProperty(globalThis, 'localStorage', {
         value: origStorage,
         configurable: true,
@@ -1473,6 +1492,7 @@ describe('Rubik Cube 3x3 Engine & Curriculum Suite', () => {
       expect(isValidSolveRecord({ ...baseValid, moveCount: -1 })).toBe(false);
       expect(isValidSolveRecord({ ...baseValid, version: 99 })).toBe(false);
     } finally {
+      clearLastStorageSaveError();
       Object.defineProperty(globalThis, 'localStorage', {
         value: origStorage,
         configurable: true,
@@ -1934,5 +1954,268 @@ describe('Rubik Cube 3x3 Engine & Curriculum Suite', () => {
     flushNextAnimationFrame(96);
     expect(scheduler.getStats()).toEqual({ callbackCount: 5, renderCount: 5 });
     expect(scheduler.isScheduled()).toBe(false);
+  });
+
+  it('isolates storage save errors per channel so unrelated saves never clear pending errors', () => {
+    const store: Record<string, string> = {};
+    const failingKeys = new Set<string>();
+    const originalStorage = globalThis.localStorage;
+
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: {
+        getItem: (key: string) => store[key] ?? null,
+        setItem: (key: string, value: string) => {
+          if (failingKeys.has(key)) {
+            throw new Error('QuotaExceededError');
+          }
+          store[key] = value;
+        },
+        removeItem: (key: string) => {
+          delete store[key];
+        },
+      },
+      configurable: true,
+    });
+
+    try {
+      clearLastStorageSaveError();
+      expect(getLastStorageSaveError()).toBeNull();
+
+      // 1. Solve records write fails
+      failingKeys.add('cubelab_solve_records_v1');
+      const rec: SolveRecord = {
+        id: 'iso_1',
+        timeMs: 3200,
+        scramble: 'R U',
+        createdAt: '10:30:00',
+        moveCount: 14,
+      };
+      const failedRes = saveSolveRecordsWithStatus([rec]);
+      expect(failedRes.ok).toBe(false);
+      expect(getStorageSaveError('solveRecords')).toContain('未保存');
+      expect(getLastStorageSaveError()).toContain('未保存');
+
+      // 2. Unrelated settings and completedLessons saves succeed, must NOT clear solveRecords error
+      expect(
+        saveSettings({
+          soundEnabled: false,
+          narrationEnabled: true,
+          focusMode: true,
+          show3DArrows: true,
+          show2DNet: true,
+          playbackSpeed: 1,
+        })
+      ).toBe(true);
+      expect(saveCompletedLessons(['basics-anatomy'])).toBe(true);
+
+      expect(getStorageSaveError('settings')).toBeNull();
+      expect(getStorageSaveError('completedLessons')).toBeNull();
+      expect(getStorageSaveError('solveRecords')).toContain('未保存');
+      expect(getLastStorageSaveError()).toContain('未保存');
+      expect(Object.keys(getAllStorageSaveErrors())).toEqual(['solveRecords']);
+
+      // 3. When settings also fails, both errors are tracked; fixing solveRecords keeps settings error
+      failingKeys.add('cubelab_settings_v1');
+      expect(
+        saveSettings({
+          soundEnabled: true,
+          narrationEnabled: true,
+          focusMode: true,
+          show3DArrows: true,
+          show2DNet: true,
+          playbackSpeed: 1,
+        })
+      ).toBe(false);
+      expect(getLastStorageSaveError()).toContain('设置写入失败');
+
+      failingKeys.delete('cubelab_solve_records_v1');
+      expect(saveSolveRecordsWithStatus([rec]).ok).toBe(true);
+      expect(getStorageSaveError('solveRecords')).toBeNull();
+      expect(getLastStorageSaveError()).toContain('设置写入失败');
+
+      // 4. Fixing settings clears the final remaining error
+      failingKeys.delete('cubelab_settings_v1');
+      expect(
+        saveSettings({
+          soundEnabled: true,
+          narrationEnabled: true,
+          focusMode: true,
+          show3DArrows: true,
+          show2DNet: true,
+          playbackSpeed: 1,
+        })
+      ).toBe(true);
+      expect(getLastStorageSaveError()).toBeNull();
+      expect(getAllStorageSaveErrors()).toEqual({});
+    } finally {
+      clearLastStorageSaveError();
+      Object.defineProperty(globalThis, 'localStorage', {
+        value: originalStorage,
+        configurable: true,
+      });
+    }
+  });
+
+  it('computes initial/resize camera zoom, step list offsetTop, and move queue limits accurately', () => {
+    // Stage camera zoom for wide desktop, mobile portrait, very narrow container, and invalid sizes
+    expect(computeStageCameraZoom(1200, 700)).toBe(1);
+    expect(computeStageCameraZoom(390, 413)).toBeCloseTo(0.82, 6);
+    expect(computeStageCameraZoom(320, 500)).toBeCloseTo(320 / 500 / 1.15, 6);
+    expect(computeStageCameraZoom(0, 480)).toBe(1);
+    expect(computeStageCameraZoom(640, -10)).toBe(1);
+
+    // Step list offsetTop when scroll container is the item's offsetParent (position: relative)
+    const fakeContainer = { offsetTop: 360 } as unknown as HTMLElement;
+    const itemInsideRelative = { offsetTop: 120, offsetParent: fakeContainer };
+    expect(computeStepItemOffsetTop(itemInsideRelative, fakeContainer)).toBe(120);
+    const itemOutsideRelative = { offsetTop: 480, offsetParent: null };
+    expect(computeStepItemOffsetTop(itemOutsideRelative, fakeContainer)).toBe(120);
+
+    // Move buffer limit & overflow signal
+    let queue: string[] = [];
+    for (let i = 0; i < MAX_PENDING_USER_MOVES; i++) {
+      const res = enqueuePendingMove(queue, 'R');
+      expect(res.dropped).toBe(false);
+      queue = res.queue;
+    }
+    expect(queue).toHaveLength(MAX_PENDING_USER_MOVES);
+    const overflow = enqueuePendingMove(queue, 'U');
+    expect(overflow.dropped).toBe(true);
+    expect(overflow.queue).toHaveLength(MAX_PENDING_USER_MOVES);
+
+    // Solve finish timing: includes last move animation, caps background timer throttling, handles reduced motion
+    expect(computeSolveFinishTimeMs(1000, 2000, 180, 2190)).toBe(1180);
+    expect(computeSolveFinishTimeMs(1000, 2000, 180, 3600)).toBe(1180);
+    expect(computeSolveFinishTimeMs(1000, 2000, 180, 2170)).toBe(1170);
+    expect(computeSolveFinishTimeMs(1000, 2000, 0, 2005)).toBe(1000);
+    expect(computeSolveFinishTimeMs(2000, 2000, 0, 2000)).toBe(1);
+
+    // Completed curriculum count ignores unknown/stale lesson IDs so progress never exceeds 100%
+    expect(
+      countCompletedCurriculumLessons([
+        LESSONS[0].id,
+        LESSONS[0].id,
+        'legacy-removed-lesson-id',
+        'unknown-id',
+      ])
+    ).toBe(1);
+    expect(
+      countCompletedCurriculumLessons([
+        ...LESSONS.map((l) => l.id),
+        'extra-1',
+        'extra-2',
+      ])
+    ).toBe(LESSONS.length);
+
+    // Camera shortest-angle transition avoids multi-revolution spinback
+    expect(computeShortestAngleTarget(0.75 + Math.PI * 4, 0.75)).toBeCloseTo(
+      0.75 + Math.PI * 4,
+      6
+    );
+    expect(computeShortestAngleTarget(0.1, Math.PI * 2 - 0.1)).toBeCloseTo(-0.1, 6);
+    expect(computeShortestAngleTarget(-0.1, 0.2)).toBeCloseTo(0.2, 6);
+
+    // Stage pointer handler safely ignores zero-sized container raycast (no NaN) and notifies orbit change
+    const zeroCam = new THREE.PerspectiveCamera(38, 1, 0.1, 100);
+    zeroCam.position.set(0, 0, 7.4);
+    zeroCam.lookAt(0, 0, 0);
+    const zeroSph = { radius: 7.4, theta: 0, phi: Math.PI / 2, targetTheta: 0, targetPhi: Math.PI / 2 };
+    let orbitNotified = 0;
+    const zeroHandlers = createStagePointerHandlers({
+      domElement: {
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }),
+        clientWidth: 0,
+        clientHeight: 0,
+      },
+      camera: zeroCam,
+      rootGroup: new THREE.Group(),
+      cameraSpherical: zeroSph,
+      isAnimating: () => false,
+      onRequestRender: () => {},
+      onUserMove: () => {},
+      onOrbitChange: () => {
+        orbitNotified += 1;
+      },
+    });
+    zeroHandlers.handlePointerDown({ pointerId: 1, button: 0, clientX: 50, clientY: 50 } as PointerEvent);
+    zeroHandlers.handlePointerMove({ pointerId: 1, clientX: 70, clientY: 60, isTrusted: false } as PointerEvent);
+    zeroHandlers.handlePointerUp({ pointerId: 1, type: 'pointerup' } as PointerEvent);
+    expect(orbitNotified).toBe(1);
+    expect(Number.isFinite(zeroSph.targetTheta)).toBe(true);
+    expect(Number.isFinite(zeroSph.targetPhi)).toBe(true);
+  });
+
+  it('verifies Lesson 3 pairing step, Lesson 5 corner trajectory, and Sune 2-corners-up conversion', () => {
+    // Lesson 3: corner & edge pair on step 4 (R'), NOT step 3 (U')
+    const l3 = LESSONS.find((l) => l.id === 'lbl-step3-middle-edges')!;
+    const l3States = computeTimelineStates(getLessonInitialCube(l3), parseAlgorithm(l3.formula));
+    const findPiece = (cube: ReturnType<typeof createSolvedCube>, home: [number, number, number]) =>
+      cube.find((c) => c.homePos[0] === home[0] && c.homePos[1] === home[1] && c.homePos[2] === home[2])!;
+    const dist = (a: [number, number, number], b: [number, number, number]) =>
+      Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
+
+    const c3AfterStep3 = findPiece(l3States[3], [1, -1, 1]);
+    const e3AfterStep3 = findPiece(l3States[3], [1, 0, 1]);
+    expect(dist(c3AfterStep3.pos, e3AfterStep3.pos)).toBeGreaterThan(1);
+
+    const c3AfterStep4 = findPiece(l3States[4], [1, -1, 1]);
+    const e3AfterStep4 = findPiece(l3States[4], [1, 0, 1]);
+    expect(dist(c3AfterStep4.pos, e3AfterStep4.pos)).toBe(1);
+
+    // Lesson 5: WBR corner is at UFL (-1, 1, 1) after step 2 (U), and UBL (-1, 1, -1) after step 4 (U)
+    const l5 = LESSONS.find((l) => l.id === 'lbl-step5-sune')!;
+    const l5States = computeTimelineStates(getLessonInitialCube(l5), parseAlgorithm(l5.formula));
+    expect(findPiece(l5States[2], [1, -1, 1]).pos).toEqual([-1, 1, 1]);
+    expect(findPiece(l5States[4], [1, -1, 1]).pos).toEqual([-1, 1, -1]);
+
+    // Lesson 5: All 2-corners-up states with UFL front yellow become 1-corner-up after Sune
+    // and solve completely by repeating Sune with the fish head placed at UFL
+    const sune = parseAlgorithm("R U R' U R U2 R'");
+    const topCornerPos: [number, number, number][] = [
+      [-1, 1, 1], // UFL
+      [1, 1, 1], // UFR
+      [1, 1, -1], // UBR
+      [-1, 1, -1], // UBL
+    ];
+    const cornerKey = (cube: ReturnType<typeof createSolvedCube>) =>
+      topCornerPos
+        .map(([x, y, z]) => {
+          const cubie = cube.find((c) => c.pos[0] === x && c.pos[1] === y && c.pos[2] === z)!;
+          return Object.entries(cubie.faces).find(([, col]) => col === 'Y')![0];
+        })
+        .join(',');
+
+    const seen = new Map<string, ReturnType<typeof createSolvedCube>>();
+    const bfsQueue = [createSolvedCube()];
+    seen.set(cornerKey(bfsQueue[0]), bfsQueue[0]);
+    while (bfsQueue.length > 0) {
+      const curr = bfsQueue.shift()!;
+      for (const seq of [sune, ['U'], ["U'"], ['U2']]) {
+        const next = applyAlgorithm(curr, seq);
+        const k = cornerKey(next);
+        if (!seen.has(k)) {
+          seen.set(k, next);
+          bfsQueue.push(next);
+        }
+      }
+    }
+
+    let testedTwoUp = 0;
+    for (const [k, cube] of seen.entries()) {
+      const faces = k.split(',');
+      if (faces.filter((f) => f === 'U').length === 2 && faces[0] === 'F') {
+        testedTwoUp++;
+        let state = applyAlgorithm(cube, sune);
+        expect(cornerKey(state).split(',').filter((f) => f === 'U')).toHaveLength(1);
+        for (let repeat = 0; repeat < 2; repeat++) {
+          while (cornerKey(state).split(',')[0] !== 'U') {
+            state = applyMove(state, 'U');
+          }
+          state = applyAlgorithm(state, sune);
+        }
+        expect(cornerKey(state)).toBe('U,U,U,U');
+      }
+    }
+    expect(testedTwoUp).toBe(3);
   });
 });

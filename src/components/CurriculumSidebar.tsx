@@ -16,6 +16,11 @@ const DIFFICULTY_STYLES: Record<Lesson['difficulty'], string> = {
   高阶: 'bg-purple-500/15 text-purple-300 border-purple-500/30',
 };
 
+export function countCompletedCurriculumLessons(completedLessons: string[]): number {
+  const completedSet = new Set(completedLessons);
+  return LESSONS.reduce((count, lesson) => count + (completedSet.has(lesson.id) ? 1 : 0), 0);
+}
+
 export const CurriculumSidebar: React.FC<CurriculumSidebarProps> = React.memo(({
   activeLessonId,
   completedLessons,
@@ -23,8 +28,8 @@ export const CurriculumSidebar: React.FC<CurriculumSidebarProps> = React.memo(({
   workspaceMode,
 }) => {
   const totalCount = LESSONS.length;
-  const doneCount = completedLessons.length;
-  const progressPct = Math.round((doneCount / totalCount) * 100);
+  const doneCount = countCompletedCurriculumLessons(completedLessons);
+  const progressPct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
 
   return (
     <aside className="w-full lg:w-76 xl:w-82 shrink-0 h-full bg-[#0b101d] border-r border-slate-800/90 flex flex-col select-none overflow-hidden">

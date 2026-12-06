@@ -75,14 +75,62 @@ const DEFAULT_SETTINGS: PersistedSettings = {
   playbackSpeed: 1,
 };
 
-let lastStorageSaveError: string | null = null;
+export type StorageSaveChannel = 'completedLessons' | 'solveRecords' | 'settings';
 
-export function getLastStorageSaveError(): string | null {
-  return lastStorageSaveError;
+const channelSaveErrors: Record<StorageSaveChannel, string | null> = {
+  completedLessons: null,
+  solveRecords: null,
+  settings: null,
+};
+const channelErrorOrder: StorageSaveChannel[] = [];
+
+function setChannelSaveError(channel: StorageSaveChannel, message: string): void {
+  channelSaveErrors[channel] = message;
+  const existingIdx = channelErrorOrder.indexOf(channel);
+  if (existingIdx !== -1) {
+    channelErrorOrder.splice(existingIdx, 1);
+  }
+  channelErrorOrder.push(channel);
 }
 
-export function clearLastStorageSaveError(): void {
-  lastStorageSaveError = null;
+function clearChannelSaveError(channel: StorageSaveChannel): void {
+  channelSaveErrors[channel] = null;
+  const existingIdx = channelErrorOrder.indexOf(channel);
+  if (existingIdx !== -1) {
+    channelErrorOrder.splice(existingIdx, 1);
+  }
+}
+
+export function getLastStorageSaveError(): string | null {
+  for (let i = channelErrorOrder.length - 1; i >= 0; i--) {
+    const err = channelSaveErrors[channelErrorOrder[i]];
+    if (err) return err;
+  }
+  return null;
+}
+
+export function getStorageSaveError(channel: StorageSaveChannel): string | null {
+  return channelSaveErrors[channel];
+}
+
+export function getAllStorageSaveErrors(): Partial<Record<StorageSaveChannel, string>> {
+  const result: Partial<Record<StorageSaveChannel, string>> = {};
+  for (const channel of channelErrorOrder) {
+    const err = channelSaveErrors[channel];
+    if (err) result[channel] = err;
+  }
+  return result;
+}
+
+export function clearLastStorageSaveError(channel?: StorageSaveChannel): void {
+  if (channel) {
+    clearChannelSaveError(channel);
+    return;
+  }
+  channelSaveErrors.completedLessons = null;
+  channelSaveErrors.solveRecords = null;
+  channelSaveErrors.settings = null;
+  channelErrorOrder.length = 0;
 }
 
 export function isValidPlaybackSpeed(val: unknown): val is PlaybackSpeed {
@@ -464,13 +512,15 @@ export function saveCompletedLessons(lessonIds: string[]): boolean {
       )
     ).slice(0, MAX_COMPLETED_LESSONS);
     localStorage.setItem(KEYS.COMPLETED_LESSONS, JSON.stringify(validIds));
-    lastStorageSaveError = null;
+    clearChannelSaveError('completedLessons');
     return true;
   } catch (err) {
-    lastStorageSaveError =
+    setChannelSaveError(
+      'completedLessons',
       err instanceof Error && err.message
         ? `未保存：课程进度写入失败（${err.message}）`
-        : '未保存：课程进度写入失败';
+        : '未保存：课程进度写入失败'
+    );
     return false;
   }
 }
@@ -613,7 +663,7 @@ export function saveSolveRecordsWithStatus(records: SolveRecord[]): SolveSaveRes
     localStorage.setItem(KEYS.SOLVE_RECORDS, serializedRecent);
     firstWriteDone = true;
     localStorage.setItem(KEYS.SOLVE_STATS, serializedStats);
-    lastStorageSaveError = null;
+    clearChannelSaveError('solveRecords');
     return {
       ok: true,
       records: recent,
@@ -628,7 +678,7 @@ export function saveSolveRecordsWithStatus(records: SolveRecord[]): SolveSaveRes
       err instanceof Error && err.message
         ? `未保存：本地存储写入失败（${err.message}）`
         : '未保存：本地存储空间不足或受限';
-    lastStorageSaveError = errorMsg;
+    setChannelSaveError('solveRecords', errorMsg);
     if (firstWriteDone) {
       try {
         if (prevRawRecords === null) {
@@ -724,13 +774,15 @@ export function saveSettings(settings: PersistedSettings): boolean {
         : DEFAULT_SETTINGS.playbackSpeed,
     };
     localStorage.setItem(KEYS.SETTINGS, JSON.stringify(normalized));
-    lastStorageSaveError = null;
+    clearChannelSaveError('settings');
     return true;
   } catch (err) {
-    lastStorageSaveError =
+    setChannelSaveError(
+      'settings',
       err instanceof Error && err.message
         ? `未保存：设置写入失败（${err.message}）`
-        : '未保存：设置写入失败';
+        : '未保存：设置写入失败'
+    );
     return false;
   }
 }

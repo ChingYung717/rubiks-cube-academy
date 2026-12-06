@@ -21,6 +21,7 @@ interface FormulaTimelinePlayerProps {
   isPlaying: boolean;
   playbackSpeed: PlaybackSpeed;
   isAnimating: boolean;
+  quickMoveDisabled?: boolean;
   practiceHalfTurnPending?: boolean;
   practiceHalfTurnToken?: string | null;
   practiceErrors?: string[];
@@ -49,6 +50,7 @@ export const FormulaTimelinePlayer: React.FC<FormulaTimelinePlayerProps> = React
   isPlaying,
   playbackSpeed,
   isAnimating,
+  quickMoveDisabled = false,
   practiceHalfTurnPending = false,
   practiceHalfTurnToken = null,
   practiceErrors = [],
@@ -299,8 +301,9 @@ export const FormulaTimelinePlayer: React.FC<FormulaTimelinePlayerProps> = React
                     <button
                       key={tok}
                       onClick={() => onQuickMove(tok)}
+                      disabled={quickMoveDisabled}
                       data-testid={`practice-move-${tok}`}
-                      className={`px-2 py-1 rounded font-mono text-xs font-bold border transition-all cursor-pointer ${
+                      className={`px-2 py-1 rounded font-mono text-xs font-bold border transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                         isExpected
                           ? 'bg-cyan-500/30 text-cyan-100 border-cyan-400 shadow-[0_0_10px_rgba(34,211,238,0.35)]'
                           : 'bg-slate-900 hover:bg-slate-800 text-slate-200 border-slate-700/80'
@@ -348,8 +351,9 @@ export const FormulaTimelinePlayer: React.FC<FormulaTimelinePlayerProps> = React
                   <button
                     key={tok}
                     onClick={() => onQuickMove(tok)}
+                    disabled={quickMoveDisabled}
                     data-testid={`sandbox-move-${tok}`}
-                    className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 active:bg-cyan-500/20 text-slate-200 border border-slate-700/80 font-mono text-xs font-bold transition-colors cursor-pointer"
+                    className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 active:bg-cyan-500/20 disabled:opacity-40 disabled:cursor-not-allowed text-slate-200 border border-slate-700/80 font-mono text-xs font-bold transition-colors cursor-pointer"
                   >
                     {tok}
                   </button>
